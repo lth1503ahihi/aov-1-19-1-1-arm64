@@ -1,0 +1,108 @@
+name: Build AOV 1.19.1.1 Android ARM64
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "Build variant (online, offline, or both)"
+        required: true
+        default: "both"
+        type: choice
+        options:
+          - online
+          - offline
+          - both
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-android-arm64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: online
+            method: AovArm64Build.BuildOnline
+            apk: build/AOV_Online_VPS_1.19.1.1_arm64.apk
+          - name: offline
+            method: AovArm64Build.BuildOffline
+            apk: build/AOV_Offline_Local_1.19.1.1_arm64.apk
+
+    steps:
+      - name: Check if variant requested
+        id: filter
+        run: |
+          REQ="${{ github.event.inputs.variant || 'both' }}"
+          if [ "$REQ" = "both" ] || [ "$REQ" = "${{ matrix.name }}" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Free disk space on runner (~30GB)
+        if: steps.filter.outputs.run == 'true'
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: false
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Create 8GB swapfile to prevent IL2CPP linker OOM
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          sudo fallocate -l 8G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+          df -h
+
+      - name: Checkout repository
+        if: steps.filter.outputs.run == 'true'
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Cache Unity Library
+        if: steps.filter.outputs.run == 'true'
+        uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-Android-ARM64-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
+          restore-keys: |
+            Library-Android-ARM64-
+
+      - name: Build Android ARM64 APK (${{ matrix.name }})
+        if: steps.filter.outputs.run == 'true'
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          unityVersion: 2019.4.40f1
+          targetPlatform: Android
+          androidExportType: androidPackage
+          buildMethod: ${{ matrix.method }}
+          buildsPath: build
+
+      - name: Upload APK artifact
+        if: steps.filter.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: aov-arm64-${{ matrix.name }}
+          path: ${{ matrix.apk }}
+          if-no-files-found: error
+
+      - name: Publish to GitHub Release on tag
+        if: steps.filter.outputs.run == 'true' && startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ matrix.apk }}
